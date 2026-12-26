@@ -596,3 +596,13 @@ fn dedent() {
         ("lin", "e1\nline2"),
     );
 }
+
+#[test]
+fn up_to_shorter_line() {
+    assert_cursor(
+        EditMode::Vi,
+        ("ab\ncdefgh\nijklmn", ""),
+        &[E::ESC, E::from('2'), E::from('k'), E::ENTER],
+        ("ab", "\ncdefgh\nijklmn"),
+    );
+}

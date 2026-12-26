@@ -621,7 +621,7 @@ impl LineBuffer {
                     .grapheme_indices(true)
                     .nth(column.saturating_sub(offset) as usize);
 
-                self.pos = gidx.map_or(off, |(idx, _)| dest_start + idx); // if there's no enough columns
+                self.pos = gidx.map_or(dest_end, |(idx, _)| dest_start + idx); // if there's no enough columns
                 true
             }
             None => false,
@@ -658,7 +658,7 @@ impl LineBuffer {
             let off = self.buf[self.pos..].find('\n')?;
             self.pos + off + 1
         };
-        let start = self.buf[..self.pos].rfind('\n').unwrap_or(0);
+        let start = self.start_of_line();
         for _ in 0..n {
             if let Some(off) = self.buf[end..].find('\n') {
                 end = end + off + 1;
@@ -940,7 +940,7 @@ impl LineBuffer {
                 if start == end {
                     None
                 } else {
-                    Some(self.buf[start..self.pos].to_owned())
+                    Some(self.buf[start..end].to_owned())
                 }
             }
             Movement::BeginningOfLine => {
@@ -1075,7 +1075,11 @@ impl LineBuffer {
                 }
             }
             Movement::LineDown(n) => {
-                if let Some((start, end)) = self.n_lines_down(n) {
+                if let Some((mut start, end)) = self.n_lines_down(n) {
+                    // No line break after the last line: delete the one before the range
+                    if self.buf[start..end].matches('\n').count() <= usize::from(n) {
+                        start = start.saturating_sub(1);
+                    }
                     self.delete_range(start..end, dl);
                     true
                 } else {
@@ -1112,6 +1116,13 @@ impl LineBuffer {
         dedent: bool,
         cl: &mut C,
     ) -> bool {
+        let without_last_break = |(start, end): (usize, usize)| {
+            let lines = &self.buf[start..end];
+            (
+                start,
+                start + lines.strip_suffix('\n').unwrap_or(lines).len(),
+            )
+        };
         let pair = match *mvt {
             // All inline operators are the same: indent current line
             Movement::WholeLine
@@ -1130,14 +1141,14 @@ impl LineBuffer {
             Movement::ForwardWord(n, at, word_def) => self
                 .next_word_pos(self.pos, at, word_def, n)
                 .map(|pos| (self.pos, pos)),
-            Movement::LineUp(n) => self.n_lines_up(n),
-            Movement::LineDown(n) => self.n_lines_down(n),
+            Movement::LineUp(n) => self.n_lines_up(n).map(without_last_break),
+            Movement::LineDown(n) => self.n_lines_down(n).map(without_last_break),
         };
         let amount = usize::from(amount);
         let (start, end) = pair.unwrap_or((self.pos, self.pos));
         let start = self.buf[..start].rfind('\n').map_or(0, |pos| pos + 1);
         let end = self.buf[end..]
-            .rfind('\n')
+            .find('\n')
             .map_or(self.buf.len(), |pos| end + pos);
         let mut index = start;
         if dedent {
@@ -1957,5 +1968,44 @@ mod test {
             s.copy(&Movement::ViCharSearch(2, CharSearch::Backward('t')))
                 .as_deref()
         );
+    }
+
+    #[test]
+    fn copy_whole_line() {
+        for pos in 4..=7 {
+            let s = LineBuffer::init("one\ntwo\nthree", pos);
+            assert_eq!(Some("two"), s.copy(&Movement::WholeLine).as_deref());
+        }
+    }
+
+    #[test]
+    fn kill_lines_down() {
+        for (pos, n, expected) in [
+            (0, 1, "c3\nd4"),
+            (3, 1, "a1\nd4"),
+            (3, 2, "a1"),
+            (6, 1, "a1\nb2"),
+            (6, 5, "a1\nb2"),
+        ] {
+            let mut s = LineBuffer::init("a1\nb2\nc3\nd4", pos);
+            assert!(s.kill(&Movement::LineDown(n), &mut NoListener));
+            assert_eq!(expected, s.buf, "pos {pos}, n {n}");
+        }
+    }
+
+    #[test]
+    fn indent_lines() {
+        for (mvt, expected) in [
+            (Movement::WholeLine, "a1\n  b2\nc3\nd4"),
+            (Movement::LineDown(1), "a1\n  b2\n  c3\nd4"),
+            (Movement::LineUp(1), "  a1\n  b2\nc3\nd4"),
+            (Movement::EndOfBuffer, "a1\n  b2\n  c3\n  d4"),
+        ] {
+            let mut s = LineBuffer::init("a1\nb2\nc3\nd4", 4);
+            s.indent(&mvt, 2, false, &mut NoListener);
+            assert_eq!(expected, s.buf, "{mvt:?}");
+            s.indent(&mvt, 2, true, &mut NoListener);
+            assert_eq!("a1\nb2\nc3\nd4", s.buf, "{mvt:?}");
+        }
     }
 }
